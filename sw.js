@@ -1,5 +1,5 @@
 /* HOUSEHOLDER オフライン用。アプリを更新したら VERSION の数字を上げる */
-const VERSION = 'householder-v1';
+const VERSION = 'householder-v2';
 const CORE = ['./', './index.html', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png', './icons/apple-touch-icon.png'];
 
