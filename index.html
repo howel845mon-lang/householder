@@ -982,11 +982,11 @@ async function readReceipt(file){
  }catch(e){
   const c=e&&e.code;
   if(c==='cancelled')return;
-  if(c==='no_key'){syncSMP();return receiptFail('レシート読み取りには、設定(歯車)でGeminiのAPIキーを登録してください。')}
-  if(c==='bad_key')return receiptFail('APIキーが正しくないか、使えない状態です。設定(歯車)でキーを確認してください。');
-  if(c==='no_model')return receiptFail('読み取りに使うAIモデルが見つかりませんでした。設定の「モデル名」を空欄にするか、別のモデル名を入れてください。');
+  const dt=e&&e.detail?' (詳細: '+e.detail+')':'';if(c==='no_key'){syncSMP();return receiptFail('レシート読み取りには、設定(歯車)でGeminiのAPIキーを登録してください。')}
+  if(c==='bad_key')return receiptFail('APIキーが受け付けられませんでした。キーが正しいか、またはこのキーで使えるモデルがないかのどちらかです。'+dt);
+  if(c==='no_model')return receiptFail('読み取りに使うAIモデルが見つかりませんでした。設定の「モデル名」を空欄にするか、別のモデル名を入れてください。'+dt);
   if(c==='offline')return receiptFail('インターネットにつながっていません。通信できる場所でもう一度お試しください。');
-  receiptFail({rate_limited:'無料枠の回数の上限に達しました。しばらく(または翌日)待ってからお試しください。',image_rejected:'この画像は読み込めませんでした。別の写真でお試しください。',refused:'この画像は読み取れませんでした。',invalid_json:'うまく読み取れませんでした。もう一度お試しください。'}[c]||'読み取りに失敗しました。もう一度お試しください。');
+  receiptFail({rate_limited:'無料枠の回数の上限に達しました。しばらく(または翌日)待ってからお試しください。'+dt,image_rejected:'この画像は読み込めませんでした。別の写真でお試しください。',refused:'この画像は読み取れませんでした。',invalid_json:'うまく読み取れませんでした。もう一度お試しください。'}[c]||'読み取りに失敗しました。もう一度お試しください。');
  }
 }
 /* 品目の合計がレシートの合計より少ないときは税抜きで読まれているので、品目ごとに消費税を加算して合わせ直す */
@@ -1147,7 +1147,7 @@ $('#file').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const o
 /* ---------- 起動 ---------- */
 /* ---------- レシート読み取り(Gemini API・各自のAPIキー) ---------- */
 const KEY_LS='householder_gemini_key',MODEL_LS='householder_gemini_model';
-const GEM_MODELS=['gemini-3.6-flash','gemini-2.5-flash','gemini-2.5-flash-lite'];
+const GEM_MODELS=['gemini-3.8-flash','gemini-3.6-flash','gemini-3.5-flash-lite','gemini-3.1-flash-lite','gemini-2.5-flash'];
 function gemKey(){try{return localStorage.getItem(KEY_LS)||''}catch(_){return ''}}
 function gemModel(){try{return (localStorage.getItem(MODEL_LS)||'').trim()}catch(_){return ''}}
 async function shrink(file){
@@ -1160,22 +1160,28 @@ const GEM={async json(prompt,{images=[],signal}={}){
  if(!navigator.onLine)throw{code:'offline'};
  const parts=[{text:prompt}];for(const f of images){const b=await shrink(f);parts.push({inline_data:{mime_type:b.type||'image/jpeg',data:await b64(b)}})}
  const body=JSON.stringify({contents:[{role:'user',parts}],generationConfig:{responseMimeType:'application/json',temperature:0}});
- const list=gemModel()?[gemModel()]:GEM_MODELS;let last=null;
+ const list=gemModel()?[gemModel()]:GEM_MODELS;
+ const call=(m,q)=>fetch('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(m)+':generateContent'+(q?'?key='+encodeURIComponent(key):''),{method:'POST',headers:q?{'Content-Type':'application/json'}:{'Content-Type':'application/json','x-goog-api-key':key},body,signal});
+ let last=null,authErr=null;
  for(const m of list){
-  let res;try{res=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(m)+':generateContent',{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},body,signal})}
-  catch(e){if(e&&e.name==='AbortError')throw{code:'cancelled'};throw{code:'offline'}}
-  const d=await res.json().catch(()=>null);
+  let res,d;
+  for(const q of [false,true]){
+   try{res=await call(m,q)}catch(e){if(e&&e.name==='AbortError')throw{code:'cancelled'};throw{code:'offline'}}
+   d=await res.json().catch(()=>null);
+   if(res.ok||(res.status!==401&&res.status!==403))break;
+  }
   if(res.ok){const t=(((d&&d.candidates||[])[0]||{}).content||{}).parts;const txt=(t||[]).map(p=>p.text||'').join('').trim();
    if(!txt){const br=d&&d.promptFeedback&&d.promptFeedback.blockReason;throw{code:br?'refused':'invalid_json'}}
    try{return JSON.parse(txt.replace(/^```(?:json)?\s*|\s*```$/g,''))}catch(_){throw{code:'invalid_json'}}}
-  const st=(d&&d.error&&d.error.status)||'',msg=(d&&d.error&&d.error.message)||'';
-  if(res.status===404||st==='NOT_FOUND'){last={code:'no_model',detail:m};continue}
-  if(res.status===429||st==='RESOURCE_EXHAUSTED')throw{code:'rate_limited'};
-  if(res.status===401||res.status===403||/API key/i.test(msg)||st==='PERMISSION_DENIED'||st==='UNAUTHENTICATED')throw{code:'bad_key'};
-  if(res.status===400&&/image|inline/i.test(msg))throw{code:'image_rejected'};
-  throw{code:'api_error',detail:msg.slice(0,80)};
+  const st=(d&&d.error&&d.error.status)||'',msg=(d&&d.error&&d.error.message)||'',info=`${m}: ${res.status} ${st} ${msg}`.slice(0,160);
+  if(res.status===404||st==='NOT_FOUND'){last={code:'no_model',detail:info};continue}
+  if(res.status===401||res.status===403){authErr={code:'bad_key',detail:info};continue}
+  if(res.status===429||st==='RESOURCE_EXHAUSTED'){last={code:'rate_limited',detail:info};if(/limit: 0/.test(msg))continue;throw last}
+  if(res.status===400&&/API key|API_KEY/i.test(msg)){authErr={code:'bad_key',detail:info};continue}
+  if(res.status===400&&/image|inline/i.test(msg))throw{code:'image_rejected',detail:info};
+  throw{code:'api_error',detail:info};
  }
- throw last||{code:'no_model'};
+ throw authErr||last||{code:'no_model'};
 }};
 function syncSMP(){SMP=gemKey()?GEM:null}
 syncSMP();
